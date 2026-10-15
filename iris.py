@@ -129,6 +129,10 @@ def auto():
         subprocess.run(['launchctl', 'bootout', domain, str(target)], capture_output=True)
         run('launchctl', 'bootstrap', domain, str(target))
     elif sys.platform.startswith('linux'):
+        # Remote shells may omit this although the user's manager is running.
+        runtime = Path('/run/user') / str(os.getuid())
+        if 'XDG_RUNTIME_DIR' not in os.environ and (runtime / 'bus').exists():
+            os.environ['XDG_RUNTIME_DIR'] = str(runtime)
         target = HOME / '.config/systemd/user'
         target.mkdir(parents=True, exist_ok=True)
         # Quote arguments for systemd; escape literal percent specifiers.
