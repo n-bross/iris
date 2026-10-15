@@ -42,22 +42,38 @@ class IrisTests(unittest.TestCase):
         iris.link_skills()  # Idempotent.
         iris.import_skills([agent])  # Do not reimport managed links.
 
-    def test_import_collision_preserves_library(self):
+    def test_import_collision_archives_alternative_idempotently(self):
         a = iris.HOME / 'a'
         b = iris.HOME / 'b'
         self.skill(a)
         self.skill(b, body='different')
-        with self.assertRaises(RuntimeError):
-            iris.import_skills([a, b])
-        self.assertEqual(list((iris.ROOT / 'skills').iterdir()), [])
+        iris.import_skills([a, b])
+        self.assertIn('original', (iris.ROOT / 'skills/design/SKILL.md').read_text())
+        manifests = list((iris.ROOT / 'variants/design').rglob('SKILL.md'))
+        self.assertEqual(len(manifests), 1)
+        self.assertIn('different', manifests[0].read_text())
+        self.assertEqual((manifests[0].parent / 'resources/template.html').read_text(), 'different')
+        iris.import_skills([a, b])
+        self.assertEqual(len(list((iris.ROOT / 'variants').rglob('SKILL.md'))), 1)
 
     def test_link_collision_preserves_existing_skill(self):
         self.skill(iris.ROOT / 'skills')
         local = self.skill(iris.HOME / '.claude/skills', body='local')
-        with self.assertRaises(RuntimeError):
-            iris.link_skills()
+        conflicts = iris.link_skills()
+        self.assertEqual(conflicts, [str(local)])
         self.assertFalse(local.is_symlink())
         self.assertIn('local', (local / 'SKILL.md').read_text())
+
+    def test_synced_agent_variants_do_not_block_other_skills(self):
+        shared = iris.HOME / '.agents/skills'
+        claude = iris.HOME / '.claude/skills'
+        self.skill(shared / 'synced/session', name='built-in-browser')
+        self.skill(claude / 'synced/session', name='built-in-browser', body='agent tools')
+        self.skill(claude, name='design')
+        iris.import_skills([shared, claude])
+        self.assertEqual(sorted(p.name for p in (iris.ROOT / 'skills').iterdir()), ['built-in-browser', 'design'])
+        iris.link_skills()
+        self.assertTrue((shared / 'design').is_symlink())
 
     def test_system_skills_excluded(self):
         source = iris.HOME / '.codex/skills'

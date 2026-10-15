@@ -3,6 +3,7 @@
 import argparse
 import filecmp
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import plistlib
@@ -52,14 +53,28 @@ def skills_at(directory):
 
 def import_skills(paths):
     pending = {}
+    variants = {}
     for directory in paths:
         for name, source in skills_at(directory):
             dest = ROOT / 'skills' / name
             previous = pending.get(name, dest if dest.exists() else None)
             if previous is not None and not same(source, previous):
-                raise RuntimeError(f'Different skills named {name}: {source} and {previous}. Rename one before importing.')
+                digest = hashlib.sha256()
+                for path in sorted(source.rglob('*')):
+                    if path.is_file():
+                        data = path.read_bytes()
+                        digest.update(str(path.relative_to(source)).encode() + b'\0')
+                        digest.update(str(len(data)).encode() + b'\0' + data)
+                variant = ROOT / 'variants' / name / digest.hexdigest()
+                variants[variant] = source
+                print(f'Keeping shared {name}; preserving alternative from {source} in {variant.relative_to(ROOT)}')
+                continue
             pending[name] = source
-    # Validate every collision before changing the library.
+    # Scan before writing; all alternatives are kept outside the active library.
+    for dest, source in variants.items():
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(source, dest, symlinks=False)
     for name, source in pending.items():
         dest = ROOT / 'skills' / name
         if not dest.exists():
@@ -91,7 +106,8 @@ def link_skills():
             dest.symlink_to(source, target_is_directory=True)
             print(f'Linked {dest}')
     if conflicts:
-        raise RuntimeError('Existing different skills preserved; resolve these paths:\n' + '\n'.join(conflicts))
+        print('Iris: Existing different local skills preserved (not linked):\n' + '\n'.join(conflicts), file=sys.stderr)
+    return conflicts
 
 
 def sync():
@@ -102,7 +118,8 @@ def sync():
 
 
 def publish():
-    run('git', 'add', '--', 'skills')
+    tracked = ['skills'] + (['variants'] if (ROOT / 'variants').exists() else [])
+    run('git', 'add', '--', *tracked)
     changed = subprocess.run(['git', 'diff', '--cached', '--quiet'], cwd=ROOT).returncode
     if changed:
         run('git', 'commit', '-m', 'feat: update shared skill library')
