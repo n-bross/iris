@@ -20,6 +20,8 @@ AGENTS = {
     'hermes': '.hermes/skills', 'cursor': '.cursor/skills',
     'gemini': '.gemini/skills', 'copilot': '.copilot/skills',
     'opencode': '.config/opencode/skills',
+    'antigravity': '.gemini/config/skills',
+    'antigravity-cli': '.gemini/antigravity-cli/skills',
 }
 
 
@@ -85,7 +87,8 @@ def import_skills(paths):
 
 def link_skills():
     destinations = [HOME / '.agents/skills']
-    destinations += [HOME / d for d in AGENTS.values() if (HOME / d).parent.exists()]
+    destinations += [HOME / d for name, d in AGENTS.items()
+                     if (HOME / ('.gemini' if name.startswith('antigravity') else str(Path(d).parent))).exists()]
     conflicts = []
     for directory in destinations:
         directory.mkdir(parents=True, exist_ok=True)

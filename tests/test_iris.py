@@ -82,6 +82,15 @@ class IrisTests(unittest.TestCase):
         iris.import_skills([source])
         self.assertEqual([p.name for p in (iris.ROOT / 'skills').iterdir()], ['custom'])
 
+    def test_antigravity_global_paths_used_by_t3(self):
+        self.skill(iris.ROOT / 'skills')
+        (iris.HOME / '.gemini').mkdir()
+        iris.link_skills()
+        for directory in ['.gemini/config/skills', '.gemini/antigravity-cli/skills']:
+            manifest = iris.HOME / directory / 'design/SKILL.md'
+            self.assertTrue(manifest.is_file(), f'T3 Antigravity cannot discover {manifest}')
+            self.assertEqual(manifest.resolve(), iris.ROOT / 'skills/design/SKILL.md')
+
 
 if __name__ == '__main__':
     unittest.main()

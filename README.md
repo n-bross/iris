@@ -1,6 +1,8 @@
 # Iris
 
-Die Botin für deine Agent-Skills. Eine private Sammlung, verteilt auf Mac und Linux, mit Verknüpfungen für Codex, Claude Code, Hermes, Cursor, Gemini CLI, GitHub Copilot und OpenCode.
+Die Botin für deine Agent-Skills. Eine private Sammlung, verteilt auf Mac und Linux, mit Verknüpfungen für Codex, Claude Code, Hermes, Cursor, Gemini CLI, Antigravity, GitHub Copilot und OpenCode.
+
+Antigravity in T3 Code nutzt die globalen Verzeichnisse `~/.gemini/config/skills` und `~/.gemini/antigravity-cli/skills`. Iris bindet beide ein, sobald `~/.gemini` vorhanden ist. `~/.gemini/skills` gehört zu Gemini CLI und reicht für Antigravity nicht aus.
 
 ## MacBook einmalig einrichten
 
