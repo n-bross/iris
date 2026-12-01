@@ -9,6 +9,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from datetime import datetime
@@ -29,12 +30,55 @@ def run(*args, **kwargs):
     return subprocess.run(args, cwd=ROOT, check=True, text=True, **kwargs)
 
 
+def tree(root):
+    """Map relative path -> file for a skill, following only links inside it.
+
+    Links leaving the skill, dangling links and directory cycles raise
+    RuntimeError, so nothing outside a skill is compared, copied or published.
+    """
+    base = root.resolve()
+    files = {}
+
+    def walk(directory, rel, seen):
+        for entry in sorted(directory.iterdir()):
+            target = entry.resolve()
+            if entry.is_symlink() and (not target.is_relative_to(base) or not target.exists()):
+                raise RuntimeError(f'Unsafe symlink {entry} -> {target}')
+            if entry.is_dir():
+                if target in seen:
+                    raise RuntimeError(f'Symlink cycle at {entry}')
+                walk(entry, rel / entry.name, seen | {target})
+            elif entry.is_file():
+                files[rel / entry.name] = entry
+
+    walk(root, Path(), {base})
+    return files
+
+
+def executable(path):
+    return bool(path.stat().st_mode & stat.S_IXUSR)
+
+
 def same(a, b):
-    """Compare the complete trees, including support files."""
-    aa = {p.relative_to(a): p for p in a.rglob('*') if p.is_file()}
-    bb = {p.relative_to(b): p for p in b.rglob('*') if p.is_file()}
+    """Compare the complete trees, including support files and executable bits."""
+    aa, bb = tree(a), tree(b)
     return aa.keys() == bb.keys() and all(
-        filecmp.cmp(aa[k], bb[k], shallow=False) for k in aa)
+        executable(aa[k]) == executable(bb[k]) and filecmp.cmp(aa[k], bb[k], shallow=False)
+        for k in aa)
+
+
+def copy_skill(source, dest):
+    """Copy into a temporary sibling and rename, so failures leave no partial skill."""
+    files = tree(source)
+    tmp = dest.parent / f'.{dest.name}.tmp-{os.getpid()}'
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        for rel, path in files.items():
+            (tmp / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, tmp / rel)
+        tmp.rename(dest)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def skills_at(directory):
@@ -60,13 +104,23 @@ def import_skills(paths):
         for name, source in skills_at(directory):
             dest = ROOT / 'skills' / name
             previous = pending.get(name, dest if dest.exists() else None)
-            if previous is not None and not same(source, previous):
+            try:
+                files = tree(source)
+                differs = previous is not None and not same(source, previous)
+            except (RuntimeError, OSError) as exc:
+                print(f'Iris: Skipping {source}: {exc}', file=sys.stderr)
+                continue
+            if differs:
+                known = ROOT / 'variants' / name
+                if known.is_dir() and any(v.is_dir() and same(source, v) for v in known.iterdir()):
+                    continue
                 digest = hashlib.sha256()
-                for path in sorted(source.rglob('*')):
-                    if path.is_file():
-                        data = path.read_bytes()
-                        digest.update(str(path.relative_to(source)).encode() + b'\0')
-                        digest.update(str(len(data)).encode() + b'\0' + data)
+                for rel, path in sorted(files.items()):
+                    data = path.read_bytes()
+                    digest.update(str(rel).encode() + b'\0')
+                    digest.update(str(len(data)).encode() + b'\0' + data)
+                    if executable(path):
+                        digest.update(b'+x\0')
                 variant = ROOT / 'variants' / name / digest.hexdigest()
                 variants[variant] = source
                 print(f'Keeping shared {name}; preserving alternative from {source} in {variant.relative_to(ROOT)}')
@@ -76,11 +130,11 @@ def import_skills(paths):
     for dest, source in variants.items():
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source, dest, symlinks=False)
+            copy_skill(source, dest)
     for name, source in pending.items():
         dest = ROOT / 'skills' / name
         if not dest.exists():
-            shutil.copytree(source, dest, symlinks=False)
+            copy_skill(source, dest)
             print(f'Imported {name} from {source}')
     print(f'Checked {len(pending)} skills.')
 
@@ -93,13 +147,17 @@ def link_skills():
     for directory in destinations:
         directory.mkdir(parents=True, exist_ok=True)
         for source in sorted((ROOT / 'skills').iterdir()):
-            if not (source / 'SKILL.md').is_file():
+            if source.name.startswith('.') or not (source / 'SKILL.md').is_file():
                 continue
             dest = directory / source.name
             if dest.is_symlink() and dest.resolve() == source:
                 continue
             if dest.exists() or dest.is_symlink():
-                if dest.is_dir() and not dest.is_symlink() and same(dest, source):
+                try:
+                    identical = dest.is_dir() and not dest.is_symlink() and same(dest, source)
+                except (RuntimeError, OSError):
+                    identical = False
+                if identical:
                     backup = HOME / '.local/state/iris/backups' / datetime.now().strftime('%Y%m%d-%H%M%S-%f') / directory.relative_to(HOME)
                     backup.mkdir(parents=True, exist_ok=True)
                     shutil.move(str(dest), backup / dest.name)
@@ -122,13 +180,23 @@ def sync():
 
 def publish():
     tracked = ['skills'] + (['variants'] if (ROOT / 'variants').exists() else [])
+    # Never commit or push changes the user staged elsewhere in the checkout.
+    staged = run('git', 'diff', '--cached', '--name-only', '--', '.',
+                 *(f':(exclude){t}' for t in tracked), stdout=subprocess.PIPE).stdout.split()
+    if staged:
+        raise RuntimeError('Staged changes outside the library: ' + ', '.join(staged))
     run('git', 'add', '--', *tracked)
-    changed = subprocess.run(['git', 'diff', '--cached', '--quiet'], cwd=ROOT).returncode
+    changed = subprocess.run(['git', 'diff', '--cached', '--quiet', '--', *tracked], cwd=ROOT).returncode
     if changed:
-        run('git', 'commit', '-m', 'feat: update shared skill library')
+        run('git', 'commit', '-m', 'feat: update shared skill library', '--', *tracked)
     run('git', 'pull', '--rebase')
     run('git', 'push')
     link_skills()
+
+
+def systemd_quote(value):
+    """Quote one ExecStart argument; escape specifiers and variable expansion."""
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%').replace('$', '$$') + '"'
 
 
 def auto():
@@ -155,8 +223,7 @@ def auto():
             os.environ['XDG_RUNTIME_DIR'] = str(runtime)
         target = HOME / '.config/systemd/user'
         target.mkdir(parents=True, exist_ok=True)
-        # Quote arguments for systemd; escape literal percent specifiers.
-        quoted = ' '.join('"' + v.replace('\\', '\\\\').replace('"', '\\"').replace('%', '%%') + '"' for v in command)
+        quoted = ' '.join(systemd_quote(v) for v in command)
         (target / 'iris.service').write_text('[Unit]\nDescription=Iris skill sync\n[Service]\nType=oneshot\nExecStart=' + quoted + '\n')
         (target / 'iris.timer').write_text('[Unit]\nDescription=Sync Iris skills every 15 minutes\n[Timer]\nOnStartupSec=1min\nOnUnitActiveSec=15min\nPersistent=true\n[Install]\nWantedBy=timers.target\n')
         run('systemctl', '--user', 'daemon-reload')
@@ -168,15 +235,22 @@ def auto():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['import', 'link', 'sync', 'publish', 'auto'])
+    parser.add_argument('command', choices=['import', 'link', 'sync', 'publish', 'auto', 'setup'])
     parser.add_argument('paths', nargs='*', type=Path)
     args = parser.parse_args()
+    paths = args.paths or [HOME / '.agents/skills'] + [HOME / d for d in AGENTS.values()]
+    paths = [p.expanduser().resolve() for p in paths if p.expanduser().is_dir()]
     # OS releases the lock after a crash; concurrent sync/import never overlap.
     with (ROOT / '.iris.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Setup waits for a running timer sync and then keeps the lock throughout.
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if args.command == 'setup' else fcntl.LOCK_NB))
         if args.command == 'import':
-            paths = args.paths or [HOME / '.agents/skills'] + [HOME / d for d in AGENTS.values()]
-            import_skills([p.expanduser().resolve() for p in paths if p.expanduser().is_dir()])
+            import_skills(paths)
+        elif args.command == 'setup':
+            run('git', 'pull', '--ff-only')
+            import_skills(paths)
+            publish()
+            auto()
         else:
             globals()[{'link': 'link_skills'}.get(args.command, args.command)]()
 

@@ -32,6 +32,8 @@ python3 ~/.local/share/iris/iris.py publish  # Eigene Änderungen committen und 
 python3 ~/.local/share/iris/iris.py auto     # Nativen Timer installieren
 ```
 
+`publish` committet nur `skills/` und `variants/` und bricht ab, wenn außerhalb davon Änderungen vorgemerkt (gestaged) sind. Symlinks in Skills werden nur übernommen, wenn sie innerhalb des Skills bleiben; Skills mit Links nach außen oder Link-Schleifen werden beim Import übersprungen und gemeldet. `setup-mac.sh` prüft vorher, dass das Zielverzeichnis wirklich der Iris-Checkout ist, und führt Abgleich, Import, Veröffentlichung und Timer-Einrichtung unter einer Sperre aus (`iris.py setup`).
+
 Bestehende lokale Skills mit abweichendem Inhalt werden erhalten, beim Verknüpfen übersprungen und gemeldet. Der übrige Abgleich läuft weiter. Identische lokale Kopien werden vor dem Verknüpfen unter `~/.local/state/iris/backups/` gesichert. System-Skills und Plugin-Caches bleiben außerhalb der Sammlung.
 
 Bei gleichnamigen importierten Skills bleibt die vorhandene Bibliotheksversion aktiv; beim ersten Import gewinnt der zuerst gefundene Skill (`~/.agents/skills` wird zuerst durchsucht). Abweichende Varianten werden vollständig unter `variants/<name>/<Inhalts-Hash>/` aufbewahrt und mitveröffentlicht, aber nicht zusätzlich aktiviert. Das verhindert, dass beispielsweise mehrere generierte `built-in-browser`-Versionen aus `synced/` den Import anderer Skills stoppen. Varianten können agent-spezifische Tools voraussetzen; ihre Dateiverteilung installiert diese Tools nicht.
